@@ -1,476 +1,416 @@
 <!DOCTYPE html>
-
 <html>
-
 <head>
-
-    <meta charset="utf-8">
-
-    <title>
-        Spatial Design
-    </title>
-
-<script
-src="https://aframe.io/releases/1.8.0/aframe.min.js">
+<meta charset="utf-8">
+<title>Spatial Design</title>
+<script src="https://aframe.io/releases/1.8.0/aframe.min.js"></script>
+<script src="narratives.js"></script>
+<script>
+// ROOM LIGHTS: the switch controls the whole room.
+// class="room-light" -> brightness goes between data-off (switch down) and data-on (switch up)
+// class="lamp-glow" -> the glowing lamp boxes over the sewing machines
+// id="sky" -> the Dallas view through the window
+// To make the dark room darker or brighter, change the data-off values and the _OFF numbers here.
+const LAMP_GLOW_ON = 1.5, LAMP_GLOW_OFF = 0.1;
+const SKY_ON = '#FFFFFF', SKY_OFF = '#2A2A2A';
+function setRoomLights(on) {
+document.querySelectorAll('.room-light').forEach((light) => {
+const level = parseFloat(on ? light.dataset.on : (light.dataset.off || 0));
+light.setAttribute('light', 'intensity', level);
+});
+document.querySelectorAll('.lamp-glow').forEach((lamp) => {
+lamp.setAttribute('material', 'emissiveIntensity', on ? LAMP_GLOW_ON : LAMP_GLOW_OFF);
+});
+document.querySelector('#sky').setAttribute('material', 'color', on ? SKY_ON : SKY_OFF);
+}
+// THE LIGHT SWITCH: pinch the lever and move your hand up (on) or down (off).
+// The lever follows your finger. Past the middle it snaps over with a click.
+// Let go before the middle and it springs back, like a real switch.
+const SWITCH_TILT = 0.45; // how far the lever tilts each way (radians, about 26 degrees)
+AFRAME.registerComponent('light-switch', {
+init: function () {
+const plastic = new THREE.MeshStandardMaterial({ color: '#F5F2EA', roughness: 0.35 });
+const group = new THREE.Group();
+// Wall plate
+const plate = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.12, 0.008), plastic);
+plate.castShadow = plate.receiveShadow = true;
+group.add(plate);
+// The lever turns around this hinge
+this.hinge = new THREE.Group();
+this.hinge.position.z = 0.006;
+group.add(this.hinge);
+const lever = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.012, 0.03), plastic);
+lever.position.z = 0.015;
+lever.castShadow = true;
+this.hinge.add(lever);
+this.tip = new THREE.Object3D(); // the end of the lever, where you pinch
+this.tip.position.z = 0.03;
+this.hinge.add(this.tip);
+// Small orange locator light, so you can find the switch in the dark
+this.led = new THREE.Mesh(new THREE.SphereGeometry(0.003, 8, 6),
+new THREE.MeshBasicMaterial({ color: '#FF8A2A' }));
+this.led.position.set(0, -0.045, 0.005);
+group.add(this.led);
+this.el.setObject3D('mesh', group);
+this.on = false;
+this.angle = SWITCH_TILT; // down = off (lever tip pointing down)
+this.hand = null;
+this.tipPos = new THREE.Vector3();
+this.click = () => this.el.components.sound.playSound();
+// Pinch near the lever = take hold of it
+this.el.sceneEl.addEventListener('pinchstart', (e) => {
+const h = QuestHands[e.detail.hand];
+this.tip.getWorldPosition(this.tipPos);
+if (this.hand || !h.tracked || h.tip.distanceTo(this.tipPos) > 0.06) return;
+this.hand = e.detail.hand;
+this.startY = h.tip.y;
+this.startAngle = this.angle;
+});
+this.el.sceneEl.addEventListener('pinchend', (e) => {
+if (this.hand === e.detail.hand) this.hand = null;
+});
+// On a computer: click the switch
+this.el.addEventListener('click', () => this.flip(!this.on));
+},
+flip: function (on) {
+this.on = on;
+this.angle = on ? -SWITCH_TILT : SWITCH_TILT; // snap to the other side
+this.hand = null; // one flick per pinch
+this.click();
+setRoomLights(on);
+this.led.visible = !on;
+},
+tick: function (time, delta) {
+if (!delta) return;
+if (this.hand) {
+// The lever follows your hand: 1 cm up tilts it about 7 degrees up
+const h = QuestHands[this.hand];
+let a = this.startAngle - (h.tip.y - this.startY) * 12;
+a = Math.max(-SWITCH_TILT, Math.min(SWITCH_TILT, a));
+if (!this.on && a < 0) this.flip(true); // pushed up past the middle
+else if (this.on && a > 0) this.flip(false); // pushed down past the middle
+else this.angle = a;
+} else {
+// Not held: spring back to where it rests
+const rest = this.on ? -SWITCH_TILT : SWITCH_TILT;
+this.angle += (rest - this.angle) * Math.min(1, delta / 60);
+}
+this.hinge.rotation.x = this.angle;
+}
+});
+// JOYSTICK (controllers)
+// Left stick = walk where you are looking. Right stick = turn 45 degrees.
+AFRAME.registerComponent('stick-walk', {
+schema: { speed: { default: 1.5 } }, // meters per second
+init: function () {
+this.forward = new THREE.Vector3();
+this.side = new THREE.Vector3();
+this.head = new THREE.Vector3();
+this.up = new THREE.Vector3(0, 1, 0);
+this.canTurn = true;
+},
+tick: function (time, delta) {
+const scene = this.el.sceneEl, session = scene.xrSession;
+if (!scene.is('vr-mode') || !session || !delta) return;
+const rig = this.el.object3D, camera = scene.camera;
+for (const source of session.inputSources) {
+const axes = source.gamepad ? source.gamepad.axes : [];
+const x = axes[2] || 0, y = axes[3] || 0; // thumbstick
+// Left stick: walk in the direction you are looking
+if (source.handedness === 'left' && Math.hypot(x, y) > 0.15) {
+camera.getWorldDirection(this.forward);
+this.forward.y = 0;
+this.forward.normalize();
+this.side.crossVectors(this.forward, this.up);
+const step = this.data.speed * delta / 1000;
+rig.position.addScaledVector(this.forward, -y * step);
+rig.position.addScaledVector(this.side, x * step);
+}
+// Right stick: snap turn 45 degrees, around your head
+if (source.handedness === 'right') {
+if (Math.abs(x) > 0.7 && this.canTurn) {
+this.canTurn = false;
+const angle = (x > 0 ? -1 : 1) * Math.PI / 4;
+this.head.setFromMatrixPosition(camera.matrixWorld);
+rig.position.sub(this.head).applyAxisAngle(this.up, angle).add(this.head);
+rig.rotation.y += angle;
+}
+if (Math.abs(x) < 0.3) this.canTurn = true;
+}
+}
+}
+});
 </script>
 </head>
-
 <body>
-
-<a-scene>
-
+<a-scene
+quest-hands
+webxr="optionalFeatures: hand-tracking"
+cursor="rayOrigin: mouse"
+raycaster="objects: .clickable"
+light="defaultLightsEnabled: false">
+<!-- ALL ASSETS IN ONE PLACE -->
 <a-assets timeout="30000">
-     <a-asset-item id="windowModel" src="assets/models/windowwall.gltf"></a-asset-item>
+<!-- Models -->
+<a-asset-item id="windowModel" src="assets/models/windowwall.gltf"></a-asset-item>
+<a-asset-item id="wallModel" src="assets/models/studiowall.gltf"></a-asset-item>
+<a-asset-item id="JUKIModel" src="assets/models/JUKI.gltf"></a-asset-item>
+<a-asset-item id="patterntableModel" src="assets/models/patterntable.gltf"></a-asset-item>
+<a-asset-item id="fabricshelfModel" src="assets/models/fabricshelf.gltf"></a-asset-item>
+<a-asset-item id="chandelierModel" src="assets/models/chandelier.gltf"></a-asset-item>
+<a-asset-item id="greenscreenModel" src="assets/models/greenscreen.gltf"></a-asset-item>
+<a-asset-item id="lamppostModel" src="assets/models/lamppost.gltf"></a-asset-item>
+<a-asset-item id="throneModel" src="assets/models/throne.gltf"></a-asset-item>
+<a-asset-item id="chairModel" src="assets/models/chair.gltf"></a-asset-item>
+<a-asset-item id="crossModel" src="assets/models/cross.gltf"></a-asset-item>
+<a-asset-item id="stoolModel" src="assets/models/stool.gltf"></a-asset-item>
+<a-asset-item id="standingtableModel" src="assets/models/standingtable.gltf"></a-asset-item>
+<a-asset-item id="vaseModel" src="assets/models/vase.gltf"></a-asset-item>
+<a-asset-item id="bibleModel" src="assets/models/bible.gltf"></a-asset-item>
+<!-- Sounds (all in the sounds/ folder) -->
+<audio id="music-file" src="sounds/music.wav" preload="auto"></audio>
+<audio id="pickup-file" src="sounds/pickup.mp3" preload="auto"></audio>
+<audio id="clink-file" src="sounds/clink.mp3" preload="auto"></audio>
+<audio id="click-file" src="sounds/click.mp3" preload="auto"></audio>
+<!-- 360 image -->
+<img id="dallasEnvironment" src="assets/images/dallas-360.jpg">
+<!-- TV video -->
+<video
+id="studioVideo"
+src="assets/videos/studio-video.mp4"
+autoplay
+loop
+muted
+playsinline
+preload="auto"
+crossorigin="anonymous">
+</video>
 </a-assets>
-
-<a-assets timeout="30000">
-     <a-asset-item id="wallModel" src="assets/models/studiowall.gltf"></a-asset-item>
-  </a-assets>
-
-  <a-assets timeout="30000">
-     <a-asset-item id="JUKIModel" src="assets/models/JUKI.gltf"></a-asset-item>
-
-  </a-assets>
-
-  <a-assets timeout="30000">
-     <a-asset-item id="patterntableModel" src="assets/models/patterntable.gltf"></a-asset-item>
-
-     </a-assets>
-
-<a-assets timeout="30000">
-     <a-asset-item id="fabricshelfModel" src="assets/models/fabricshelf.gltf"></a-asset-item>
-
-     </a-assets>
-
- <a-assets timeout="30000">
-     <a-asset-item id="chandelierModel" src="assets/models/chandelier.gltf"></a-asset-item>
-
-     </a-assets>
-
-     
-     <a-assets timeout="30000">
-     <a-asset-item id="greenscreenModel" src="assets/models/greenscreen.gltf"></a-asset-item>
-
-     </a-assets>
-
-      <a-assets timeout="30000">
-     <a-asset-item id="lamppostModel" src="assets/models/lamppost.gltf"></a-asset-item>
-
-     </a-assets>
-
-      <a-assets timeout="30000">
-     <a-asset-item id="throneModel" src="assets/models/throne.gltf"></a-asset-item>
-
-     </a-assets>
-
-     <a-assets timeout="30000">
-     <a-asset-item id="chairModel" src="assets/models/chair.gltf"></a-asset-item>
-  </a-assets>
-
-<a-assets timeout="30000">
-     <a-asset-item id="crossModel" src="assets/models/cross.gltf"></a-asset-item>
-
-  </a-assets>
-
-<a-assets timeout="30000">
-     <a-asset-item id="stoolModel" src="assets/models/stool.gltf"></a-asset-item>
-
-     </a-assets>
-
-<a-assets timeout="30000">
-     <a-asset-item id="standingtableModel" src="assets/models/standingtable.gltf"></a-asset-item>
-
-     </a-assets>
-
-<a-assets timeout="30000">
-     <a-asset-item id="vaseModel" src="assets/models/vase.gltf"></a-asset-item>
-
-     </a-assets>
-
-    <a-assets timeout="30000">
-     <a-asset-item id="bibleModel" src="assets/models/bible.gltf"></a-asset-item>
-
-     </a-assets>
-    
-<img
-    id="dallasEnvironment"
-    src="assets/images/dallas-360.jpg">
-
-
-
-<!--Walls-->
-
-<!--Window Wall-->
-<a-entity
-gltf-model="#windowModel"
-position="-.30 .25 -14"
-rotation="0 0 0"
-scale=".16 .13 .075">
+<!-- Music -->
+<a-entity background-music sound="src: #music-file; loop: true; volume: 0.4; positional: false"></a-entity>
+<!-- You: the rig carries your camera and hands. The joysticks move the rig -->
+<a-entity id="rig" stick-walk position="0 0 1.3">
+<a-entity camera look-controls wasd-controls position="0 1.6 0"></a-entity>
+<a-entity hand-tracking-controls="hand: left"></a-entity>
+<a-entity hand-tracking-controls="hand: right"></a-entity>
+<a-entity hand-controls="hand: left"></a-entity>
+<a-entity hand-controls="hand: right"></a-entity>
 </a-entity>
-<!--Left Wall-->
+<!-- LIGHT SWITCH PANEL: just ahead and to your left when you start -->
+<a-box position="-0.9 0.95 0.2" width="0.9" height="1.9" depth="0.08" color="#3A332C"></a-box>
+<a-entity class="clickable" light-switch position="-0.9 1.2 0.245"
+sound="src: #click-file; poolSize: 3"></a-entity>
+<a-text value="LEFT STICK: WALK RIGHT STICK: TURN" position="-0.9 1.75 0.245"
+align="center" width="0.85" color="#C9D3F2"></a-text>
+<a-text value="PINCH THE SWITCH: UP = ON, DOWN = OFF" position="-0.9 1.65 0.245"
+align="center" width="0.85" color="#C9D3F2"></a-text>
+<!-- Status text for pick-up messages (HOLDING IT / LET GO) -->
+<a-text id="status" value="" position="0.05 1.5 -12.6"
+align="center" width="1.2" color="#FFE6C2"></a-text>
+
+<!-- ===================== ROOM ===================== -->
+<!-- Window Wall -->
+<a-entity gltf-model="#windowModel" position="-.30 .25 -14" rotation="0 0 0" scale=".16 .13 .075"></a-entity>
+<!-- Left Wall -->
+<a-entity gltf-model="#wallModel" position="-10 0 -5" rotation="0 -90 0" scale=".18 .17 .075"></a-entity>
+<!-- Right Wall -->
+<a-entity gltf-model="#wallModel" position="10 0 -5" rotation="0 90 0" scale=".18 .17 .075"></a-entity>
+<!-- Back Wall -->
+<a-entity gltf-model="#wallModel" position="10 0 5" rotation="0 0 0" scale="17 .14 .075"></a-entity>
+<!-- Floor -->
+<a-plane id="studioFloor" position="0 0 -5" rotation="-90 0 0"
+width="20" height="20" color="#F4F0E8" tatami-floor></a-plane>
+<!-- Ceiling -->
+<a-plane position="0 5 -5" rotation="90 0 0" width="20" height="20" color="#F4F0E8"></a-plane>
+<a-sky id="sky" src="#dallasEnvironment" color="#2A2A2A" radius="100" position="0 -20 0" rotation="0 270 0"></a-sky>
+
+<!-- ===================== EQUIPMENT ===================== -->
+<!-- JUKI SEWING MACHINES -->
+<a-entity gltf-model="#JUKIModel" position="-8 0 3" rotation="0 90 0" scale=".25 .25 .25"></a-entity>
+<a-entity gltf-model="#JUKIModel" position="-8 0 0" rotation="0 90 0" scale=".25 .25 .25"></a-entity>
+<a-entity gltf-model="#JUKIModel" position="-8 0 -3" rotation="0 90 0" scale=".25 .25 .25"></a-entity>
+<a-entity gltf-model="#JUKIModel" position="-8 0 -6" rotation="0 90 0" scale=".25 .25 .25"></a-entity>
+<a-entity gltf-model="#JUKIModel" position="-8 0 -9" rotation="0 90 0" scale=".25 .25 .25"></a-entity>
+<a-entity gltf-model="#JUKIModel" position="-8 0 -12" rotation="0 90 0" scale=".25 .25 .25"></a-entity>
+<!-- STOOLS IN FRONT OF THE JUKI MACHINES -->
+<a-entity gltf-model="#stoolModel" position="-6.75 -.50 2.25" rotation="0 -90 0" scale=".21 .15 .21"></a-entity>
+<a-entity gltf-model="#stoolModel" position="-6.75 -.50 -.75" rotation="0 -90 0" scale=".21 .15 .21"></a-entity>
+<a-entity gltf-model="#stoolModel" position="-6.75 -.50 -3.75" rotation="0 -90 0" scale=".21 .15 .21"></a-entity>
+<a-entity gltf-model="#stoolModel" position="-6.75 -.50 -6.75" rotation="0 -90 0" scale=".21 .15 .21"></a-entity>
+<a-entity gltf-model="#stoolModel" position="-6.75 -.50 -9.75" rotation="0 -90 0" scale=".21 .15 .21"></a-entity>
+<a-entity gltf-model="#stoolModel" position="-6.75 -.50 -12.75" rotation="0 -90 0" scale=".21 .15 .21"></a-entity>
+<!-- PATTERN TABLES -->
+<a-entity class="patterntable" gltf-model="#patterntableModel" position="2.5 0 -9" rotation="0 90 0" scale=".5 .40 .5"></a-entity> <!-- upper right -->
+<a-entity class="patterntable" gltf-model="#patterntableModel" position="-2.5 0 -9" rotation="0 90 0" scale=".5 .40 .5"></a-entity> <!-- upper left -->
+<a-entity class="patterntable" gltf-model="#patterntableModel" position="2.5 0 -4" rotation="0 90 0" scale=".5 .40 .5"></a-entity> <!-- lower right -->
+<a-entity class="patterntable" gltf-model="#patterntableModel" position="-2.5 0 -4" rotation="0 90 0" scale=".5 .40 .5"></a-entity> <!-- lower left -->
+<!-- TRASH CANS: ONE BESIDE EACH PATTERN TABLE -->
+<a-entity gltf-model="#vaseModel" position="2.5 0 -7.5" rotation="0 -90 0" scale=".35 .30 .35"></a-entity>
+<a-entity gltf-model="#vaseModel" position="-2.5 0 -7.5" rotation="0 -90 0" scale=".35 .30 .35"></a-entity>
+<a-entity gltf-model="#vaseModel" position="2.5 0 -2.5" rotation="0 -90 0" scale=".35 .30 .35"></a-entity>
+<a-entity gltf-model="#vaseModel" position="-2.5 0 -2.5" rotation="0 -90 0" scale=".35 .30 .35"></a-entity>
+<!-- FABRIC SHELVES -->
+<a-entity gltf-model="#fabricshelfModel" position="9 -.25 -13" rotation="0 0 0" scale=".10 .13 .15"></a-entity>
+<a-entity gltf-model="#fabricshelfModel" position="9 -.25 -9" rotation="0 0 0" scale=".10 .13 .15"></a-entity>
+<!-- CHANDELIER -->
+<a-entity gltf-model="#chandelierModel" position=".5 2.5 -5" rotation="0 0 0" scale=".25 .25 .25"></a-entity>
+<!-- GREENSCREEN AREA -->
+<a-entity id="greenscreen" gltf-model="#greenscreenModel" position="9 -1 1.75" rotation="0 90 0" scale=".60 .70 .65"></a-entity>
+<a-entity gltf-model="#lamppostModel" position="4.75 0 3" rotation="0 45 0" scale=".15 .25 .15"></a-entity>
+<a-entity gltf-model="#lamppostModel" position="5 0 -1.5" rotation="0 -45 0" scale=".15 .25 .15"></a-entity>
+<!-- AT THE CROSS -->
+<a-entity gltf-model="#throneModel" position="-2 .75 -13" rotation="0 -90 0" scale=".50 .50 .50"></a-entity>
+<a-entity gltf-model="#chairModel" position="2.75 0 -13" rotation="0 -90 0" scale=".040 .050 .040"></a-entity>
+<a-entity gltf-model="#crossModel" position="0 0 -16.5" rotation="0 360 0" scale="0.045 0.058 0.040"></a-entity>
+<a-entity gltf-model="#standingtableModel" position=".70 -.25 -13" rotation="0 -90 0" scale=".25 .25 .25"></a-entity>
+<!-- BIBLE: pinch to pick up (headset only) -->
 <a-entity
-gltf-model="#wallModel"
-position="-10 0 -5"
-rotation="0 -90 0"
-scale=".18 .17 .075">
-</a-entity>
-<!--Right Wall-->
-<a-entity
-gltf-model="#wallModel"
-position="10 0 -5"
-rotation="0 90 0"
-scale=".18 .17 .075">
-</a-entity>
-<!--Back Wall-->
-<a-entity
-gltf-model="#wallModel"
-position="10 0 5"
-rotation="0 0 0"
-scale="17 .14 .075">
-</a-entity>
-
-
-<!--Floor-->
-    <a-plane
-position="0 0 -5"
-rotation="-90 0 0"
-width="20"
-height="20"
-color="#F4F0E8">
-</a-plane>
-<!--Ceiling-->
-<a-plane
-position="0 5 -5"
-rotation="90 0 0"
-width="20"
-height="20"
-color="#F4F0E8">
-</a-plane>
-
-<a-sky
-    src="#dallasEnvironment"
-    radius="100"
-    position="0 -20 0"
-    rotation="0 270 0">
-</a-sky>
-
-
-<!--Equipment-->
-
-<!-- JUKI SEWING MACHINE 1 -->
-<a-entity
-    gltf-model="#JUKIModel"
-    position="-8 0 3"
-    rotation="0 90 0"
-    scale=".25 .25 .25">
-</a-entity>
-
-<!-- JUKI SEWING MACHINE 2 -->
-<a-entity
-    gltf-model="#JUKIModel"
-    position="-8 0 0"
-    rotation="0 90 0"
-    scale=".25 .25 .25">
-</a-entity>
-
-<!-- JUKI SEWING MACHINE 3 -->
-<a-entity
-    gltf-model="#JUKIModel"
-    position="-8 0 -3"
-    rotation="0 90 0"
-    scale=".25 .25 .25">
-</a-entity>
-
-<!-- JUKI SEWING MACHINE 4 -->
-<a-entity
-    gltf-model="#JUKIModel"
-    position="-8 0 -6"
-    rotation="0 90 0"
-    scale=".25 .25 .25">
-</a-entity>
-
-<!-- JUKI SEWING MACHINE 5 -->
-<a-entity
-    gltf-model="#JUKIModel"
-    position="-8 0 -9"
-    rotation="0 90 0"
-    scale=".25 .25 .25">
-</a-entity>
-
-<!-- JUKI SEWING MACHINE 6 -->
-<a-entity
-    gltf-model="#JUKIModel"
-    position="-8 0 -12"
-    rotation="0 90 0"
-    scale=".25 .25 .25">
-</a-entity>
-
-<!--SEATING: STOOLS IN FRONT OF ALL JUKI MACHINES-->
-
-<!-- Stool 1 -->
-<a-entity
-    gltf-model="#stoolModel"
-    position="-6.75 -.50 2.25"
-    rotation="0 -90 0"
-    scale=".21 .15 .21">
-</a-entity>
-
-<!-- Stool 2 -->
-<a-entity
-    gltf-model="#stoolModel"
-    position="-6.75 -.50 -.75"
-    rotation="0 -90 0"
-    scale=".21 .15 .21">
-</a-entity>
-
-<!-- Stool 3 -->
-<a-entity
-    gltf-model="#stoolModel"
-    position="-6.75 -.50 -3.75"
-    rotation="0 -90 0"
-    scale=".21 .15 .21">
-</a-entity>
-
-<!-- Stool 4 -->
-<a-entity
-    gltf-model="#stoolModel"
-    position="-6.75 -.50 -6.75"
-    rotation="0 -90 0"
-    scale=".21 .15 .21">
-</a-entity>
-
-<!-- Stool 5 -->
-<a-entity
-    gltf-model="#stoolModel"
-    position="-6.75 -.50 -9.75"
-    rotation="0 -90 0"
-    scale=".21 .15 .21">
-</a-entity>
-
-<!-- Stool 6 -->
-<a-entity
-    gltf-model="#stoolModel"
-    position="-6.75 -.50 -12.75"
-    rotation="0 -90 0"
-    scale=".21 .15 .21">
-</a-entity>
-
-<!--Pattern Tables-->
-<!--Upper Right Table-->
-<a-entity
-id="patterntable"
-gltf-model="#patterntableModel"
-position="2.5 0 -9"
-rotation="0 90 0"
-scale=".5 .40 .5">
-</a-entity>
-<!--Upper Left Table-->
-<a-entity
-id="patterntable"
-gltf-model="#patterntableModel"
-position="-2.5 0 -9"
-rotation="0 90 0"
-scale=".5 .40 .5">
-</a-entity>
-<!--Lower Right Table-->
-<a-entity
-id="patterntable"
-gltf-model="#patterntableModel"
-position="2.5 0 -4"
-rotation="0 90 0"
-scale=".5 .40 .5">
-</a-entity>
-<!--Lower Left Table-->
-<a-entity
-id="patterntable"
-gltf-model="#patterntableModel"
-position="-2.5 0 -4"
-rotation="0 90 0"
-scale=".5 .40 .5">
-</a-entity>
-
-<!--TRASH CANS: ONE BESIDE EACH PATTERN TABLE-->
-
-<!-- Upper Right Table -->
-<a-entity
-    gltf-model="#vaseModel"
-    position="2.5 0 -7.5"
-    rotation="0 -90 0"
-    scale=".35 .30 .35">
-</a-entity>
-
-<!-- Upper Left Table -->
-<a-entity
-    gltf-model="#vaseModel"
-    position="-2.5 0 -7.5"
-    rotation="0 -90 0"
-    scale=".35 .30 .35">
-</a-entity>
-
-<!-- Lower Right Table -->
-<a-entity
-    gltf-model="#vaseModel"
-    position="2.5 0 -2.5"
-    rotation="0 -90 0"
-    scale=".35 .30 .35">
-</a-entity>
-
-<!-- Lower Left Table -->
-<a-entity
-    gltf-model="#vaseModel"
-    position="-2.5 0 -2.5"
-    rotation="0 -90 0"
-    scale=".35 .30 .35">
-</a-entity>
-
-
-
-<!--Fabric Shelfs-->
-<a-entity
-    gltf-model="#fabricshelfModel"
-    position="9 -.25 -13"
-    rotation="0 0 0"
-    scale=".10 .13 .15">
-</a-entity>
-
-<a-entity
-    gltf-model="#fabricshelfModel"
-    position="9 -.25 -9"
-    rotation="0 0 0"
-    scale=".10 .13 .15">
-</a-entity>
-
-<a-entity
-    gltf-model="#chandelierModel"
-    position=".5 2.5 -5"
-    rotation="0 0 0"
-    scale=".25 .25 .25">
-</a-entity>
-
-<!--Greenscreen Area-->
-<a-entity
-    gltf-model="#greenscreenModel"
-    position="10 -1 1.75"
-    rotation="0 90 0"
-    scale=".60 .70 .65">
-
-</a-entity>
-
-<a-entity
-    gltf-model="#lamppostModel"
-    position="4.75 0 3"
-    rotation="0 45 0"
-    scale=".15 .25 .15">
-</a-entity>
-
-<a-entity
-    gltf-model="#lamppostModel"
-    position="5 0 -1.5"
-    rotation="0 -45 0"
-    scale=".15 .25 .15">
-</a-entity>
-
-<!--At The Cross-->
-<a-entity
-    gltf-model="#throneModel"
-    position="-2 .75 -13"
-    rotation="0 -90 0"
-    scale=".50 .50 .50">
-</a-entity>
-
-<a-entity
-    gltf-model="#chairModel"
-    position="2.75www 0 -13"
-    rotation="0 -90 0"
-    scale=".040 .050 .040">
-</a-entity>
-
-<a-entity
-gltf-model="#crossModel"
-position="0 0 -16.5"
-rotation="0 360 0"
-scale="0.045 0.058 0.040">
-</a-entity>
-
-<a-entity
-gltf-model="#standingtableModel"
-position=".70 -.25 -13"
-rotation="0 -90 0"
-scale=".25 .25 .25">
-</a-entity>
-
-<a-entity
+class="clickable"
+pick-up
 gltf-model="#bibleModel"
-position=".70 1 -13"
+position="0.050 .82 -12.80"
 rotation="0 -90 0"
-scale=".25 .25 .25">
+scale=".03 .03 .03"
+sound__pickup="src: #pickup-file"
+sound__land="src: #clink-file">
+</a-entity>
+<!-- WALL MOUNTED TV (right wall) -->
+<a-entity position="9.20 1.8 -5" rotation="0 -90 0">
+<a-box width="3" height="1.8" depth=".12" color="#171717"></a-box>
+<a-plane position="0 0 .07" width="2.85" height="1.60"
+material="shader: flat; src: #studioVideo; side: double"></a-plane>
 </a-entity>
 
-
-
-<!-- ================================= -->
-<!-- NEW STUDIO LIGHTING SYSTEM -->
-<!-- ================================= -->
-
-<!-- BASE LIGHT: Illuminates the entire room -->
-<a-light
-    type="ambient"
-    color="#FFFFFF"
-    intensity=".6">
-</a-light>
-
-<!-- MAIN LIGHT: Comes from behind the user (+Z) -->
-<a-light
-    type="directional"
-    color="#FFF4E3"
-    intensity="1.5"
-    position="0 5 15"
-    rotation="-25 0 0">
-</a-light>
-
-<!-- SECONDARY LIGHT: Fills darker areas -->
-<a-light
-    type="directional"
-    color="#FFFFFF"
-    intensity="2"
-    position="0 5 5"
-    rotation="-35 0 0">
-</a-light>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+<!-- ===================== LIGHTS ===================== -->
+<!-- ALL LIGHTS FOLLOW THE SWITCH.
+intensity = brightness at the start (must match data-off)
+data-off = brightness with the switch down (dark room)
+data-on = brightness with the switch up -->
+<a-light class="room-light" data-on="0.35" data-off="0.04"
+type="ambient" color="#FFF0D9" intensity="0.04"></a-light>
+<a-light class="room-light" data-on="3" data-off="0"
+type="point" color="#FFB45C" intensity="0"
+distance="22" decay="1.5" position="0.5 3.5 -5"></a-light>
+<a-light class="room-light" data-on="0.6" data-off="0.06"
+type="hemisphere" color="#FFE6C2" groundColor="#39302A" intensity="0.06"></a-light>
+<!-- BIBLE & STANDING TABLE: a faint glow in the dark, full when the switch is up -->
+<a-light class="room-light" data-on="3" data-off="0.8"
+type="spot" color="#FFD49A" intensity="0.8"
+angle="38" penumbra="0.85" distance="9" decay="1.5"
+position="0 4 -13" rotation="-90 0 0"></a-light>
+<a-light class="room-light" data-on="1" data-off="0.3"
+type="point" color="#FFBF73" intensity="0.3"
+distance="4" decay="2" position="0 4 -13"></a-light>
+<!-- LEFT WALL: JUKI TASK LIGHTS -->
+<a-entity position="-9.38 3.75 3">
+<a-box width=".07" height=".30" depth=".25" color="#25221E"></a-box>
+<a-box position=".18 -.12 0" width=".36" height=".05" depth=".06" color="#25221E"></a-box>
+<a-box position=".36 -.20 0" width=".35" height=".09" depth=".22" color="#25221E"></a-box>
+<a-box position=".36 -.25 0" width=".28" height=".015" depth=".16" class="lamp-glow" material="color: #FFB45C; emissive: #FF8A32; emissiveIntensity: 0.1"></a-box>
+<a-light type="point" position=".36 -.32 0" color="#FFB45C" class="room-light" data-on=".8" data-off="0" intensity="0" distance="4.5" decay="2"></a-light>
+</a-entity>
+<a-entity position="-9.38 3.75 0">
+<a-box width=".07" height=".30" depth=".25" color="#25221E"></a-box>
+<a-box position=".18 -.12 0" width=".36" height=".05" depth=".06" color="#25221E"></a-box>
+<a-box position=".36 -.20 0" width=".35" height=".09" depth=".22" color="#25221E"></a-box>
+<a-box position=".36 -.25 0" width=".28" height=".015" depth=".16" class="lamp-glow" material="color: #FFB45C; emissive: #FF8A32; emissiveIntensity: 0.1"></a-box>
+<a-light type="point" position=".36 -.32 0" color="#FFB45C" class="room-light" data-on=".8" data-off="0" intensity="0" distance="4.5" decay="2"></a-light>
+</a-entity>
+<a-entity position="-9.38 3.75 -3">
+<a-box width=".07" height=".30" depth=".25" color="#25221E"></a-box>
+<a-box position=".18 -.12 0" width=".36" height=".05" depth=".06" color="#25221E"></a-box>
+<a-box position=".36 -.20 0" width=".35" height=".09" depth=".22" color="#25221E"></a-box>
+<a-box position=".36 -.25 0" width=".28" height=".015" depth=".16" class="lamp-glow" material="color: #FFB45C; emissive: #FF8A32; emissiveIntensity: 0.1"></a-box>
+<a-light type="point" position=".36 -.32 0" color="#FFB45C" class="room-light" data-on=".8" data-off="0" intensity="0" distance="4.5" decay="2"></a-light>
+</a-entity>
+<a-entity position="-9.38 3.75 -6">
+<a-box width=".07" height=".30" depth=".25" color="#25221E"></a-box>
+<a-box position=".18 -.12 0" width=".36" height=".05" depth=".06" color="#25221E"></a-box>
+<a-box position=".36 -.20 0" width=".35" height=".09" depth=".22" color="#25221E"></a-box>
+<a-box position=".36 -.25 0" width=".28" height=".015" depth=".16" class="lamp-glow" material="color: #FFB45C; emissive: #FF8A32; emissiveIntensity: 0.1"></a-box>
+<a-light type="point" position=".36 -.32 0" color="#FFB45C" class="room-light" data-on=".8" data-off="0" intensity="0" distance="4.5" decay="2"></a-light>
+</a-entity>
+<a-entity position="-9.38 3.75 -9">
+<a-box width=".07" height=".30" depth=".25" color="#25221E"></a-box>
+<a-box position=".18 -.12 0" width=".36" height=".05" depth=".06" color="#25221E"></a-box>
+<a-box position=".36 -.20 0" width=".35" height=".09" depth=".22" color="#25221E"></a-box>
+<a-box position=".36 -.25 0" width=".28" height=".015" depth=".16" class="lamp-glow" material="color: #FFB45C; emissive: #FF8A32; emissiveIntensity: 0.1"></a-box>
+<a-light type="point" position=".36 -.32 0" color="#FFB45C" class="room-light" data-on=".8" data-off="0" intensity="0" distance="4.5" decay="2"></a-light>
+</a-entity>
+<a-entity position="-9.38 3.75 -12">
+<a-box width=".07" height=".30" depth=".25" color="#25221E"></a-box>
+<a-box position=".18 -.12 0" width=".36" height=".05" depth=".06" color="#25221E"></a-box>
+<a-box position=".36 -.20 0" width=".35" height=".09" depth=".22" color="#25221E"></a-box>
+<a-box position=".36 -.25 0" width=".28" height=".015" depth=".16" class="lamp-glow" material="color: #FFB45C; emissive: #FF8A32; emissiveIntensity: 0.1"></a-box>
+<a-light type="point" position=".36 -.32 0" color="#FFB45C" class="room-light" data-on=".8" data-off="0" intensity="0" distance="4.5" decay="2"></a-light>
+</a-entity>
+<!-- RIGHT WALL: MIRRORED TASK LIGHTS -->
+<a-entity position="9.38 3.75 3">
+<a-box width=".07" height=".30" depth=".25" color="#25221E"></a-box>
+<a-box position="-.18 -.12 0" width=".36" height=".05" depth=".06" color="#25221E"></a-box>
+<a-box position="-.36 -.20 0" width=".35" height=".09" depth=".22" color="#25221E"></a-box>
+<a-box position="-.36 -.25 0" width=".28" height=".015" depth=".16" class="lamp-glow" material="color: #FFB45C; emissive: #FF8A32; emissiveIntensity: 0.1"></a-box>
+<a-light type="point" position="-.36 -.32 0" color="#FFB45C" class="room-light" data-on=".8" data-off="0" intensity="0" distance="4.5" decay="2"></a-light>
+</a-entity>
+<a-entity position="9.38 3.75 0">
+<a-box width=".07" height=".30" depth=".25" color="#25221E"></a-box>
+<a-box position="-.18 -.12 0" width=".36" height=".05" depth=".06" color="#25221E"></a-box>
+<a-box position="-.36 -.20 0" width=".35" height=".09" depth=".22" color="#25221E"></a-box>
+<a-box position="-.36 -.25 0" width=".28" height=".015" depth=".16" class="lamp-glow" material="color: #FFB45C; emissive: #FF8A32; emissiveIntensity: 0.1"></a-box>
+<a-light type="point" position="-.36 -.32 0" color="#FFB45C" class="room-light" data-on=".8" data-off="0" intensity="0" distance="4.5" decay="2"></a-light>
+</a-entity>
+<a-entity position="9.38 3.75 -3">
+<a-box width=".07" height=".30" depth=".25" color="#25221E"></a-box>
+<a-box position="-.18 -.12 0" width=".36" height=".05" depth=".06" color="#25221E"></a-box>
+<a-box position="-.36 -.20 0" width=".35" height=".09" depth=".22" color="#25221E"></a-box>
+<a-box position="-.36 -.25 0" width=".28" height=".015" depth=".16" class="lamp-glow" material="color: #FFB45C; emissive: #FF8A32; emissiveIntensity: 0.1"></a-box>
+<a-light type="point" position="-.36 -.32 0" color="#FFB45C" class="room-light" data-on=".8" data-off="0" intensity="0" distance="4.5" decay="2"></a-light>
+</a-entity>
+<a-entity position="9.38 3.75 -6">
+<a-box width=".07" height=".30" depth=".25" color="#25221E"></a-box>
+<a-box position="-.18 -.12 0" width=".36" height=".05" depth=".06" color="#25221E"></a-box>
+<a-box position="-.36 -.20 0" width=".35" height=".09" depth=".22" color="#25221E"></a-box>
+<a-box position="-.36 -.25 0" width=".28" height=".015" depth=".16" class="lamp-glow" material="color: #FFB45C; emissive: #FF8A32; emissiveIntensity: 0.1"></a-box>
+<a-light type="point" position="-.36 -.32 0" color="#FFB45C" class="room-light" data-on=".8" data-off="0" intensity="0" distance="4.5" decay="2"></a-light>
+</a-entity>
+<a-entity position="9.38 3.75 -9">
+<a-box width=".07" height=".30" depth=".25" color="#25221E"></a-box>
+<a-box position="-.18 -.12 0" width=".36" height=".05" depth=".06" color="#25221E"></a-box>
+<a-box position="-.36 -.20 0" width=".35" height=".09" depth=".22" color="#25221E"></a-box>
+<a-box position="-.36 -.25 0" width=".28" height=".015" depth=".16" class="lamp-glow" material="color: #FFB45C; emissive: #FF8A32; emissiveIntensity: 0.1"></a-box>
+<a-light type="point" position="-.36 -.32 0" color="#FFB45C" class="room-light" data-on=".8" data-off="0" intensity="0" distance="4.5" decay="2"></a-light>
+</a-entity>
+<a-entity position="9.38 3.75 -12">
+<a-box width=".07" height=".30" depth=".25" color="#25221E"></a-box>
+<a-box position="-.18 -.12 0" width=".36" height=".05" depth=".06" color="#25221E"></a-box>
+<a-box position="-.36 -.20 0" width=".35" height=".09" depth=".22" color="#25221E"></a-box>
+<a-box position="-.36 -.25 0" width=".28" height=".015" depth=".16" class="lamp-glow" material="color: #FFB45C; emissive: #FF8A32; emissiveIntensity: 0.1"></a-box>
+<a-light type="point" position="-.36 -.32 0" color="#FFB45C" class="room-light" data-on=".8" data-off="0" intensity="0" distance="4.5" decay="2"></a-light>
+</a-entity>
+<!-- GREENSCREEN AREA: MAIN PHOTO LIGHT (aimed at the greenscreen) -->
+<a-light class="room-light" data-on="3.5" data-off="0"
+type="spot" target="#greenscreen"
+color="#FFF8EA" intensity="0"
+angle="65" penumbra="0.9" distance="14" decay=".5"
+position="7 4 5"></a-light>
 </a-scene>
+
+<script>
+// TV: start the video, and retry on the first click if the browser blocks autoplay
+const video = document.querySelector('#studioVideo');
+function startStudioVideo() {
+video.play().catch((error) => {
+console.log("Video playback waiting for interaction:", error);
+});
+}
+if (video.readyState >= 2) {
+startStudioVideo();
+} else {
+video.addEventListener('loadeddata', startStudioVideo, { once: true });
+}
+document.addEventListener('click', () => {
+if (video.paused) startStudioVideo();
+});
+</script>
 </body>
 </html>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
